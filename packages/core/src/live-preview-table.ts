@@ -41,13 +41,7 @@ function describeActiveCell(): string {
 
 const SEPARATOR_RE = /^\|?\s*[-:]+\s*(\|\s*[-:]+\s*)*\|?\s*$/;
 
-// Session-scoped store of user-customised column widths. Keyed by the
-// table's header line (e.g. `| 头像 | 用户名 | 主页 |`) so widths survive
-// the widget being rebuilt across edits as long as the header doesn't
-// change. Not persisted across reloads — markdown tables don't have a
-// place to store column widths and we don't want to write sidecar files
-// for this. Values: [rowGripWidth, ...dataColumnWidths].
-const tableColumnWidths = new Map<string, number[]>();
+
 
 const ROW_GRIP_WIDTH = 16;
 const MIN_COLUMN_WIDTH = 48;
@@ -310,7 +304,8 @@ export class EditableTableWidget extends WidgetType {
     private tableFrom: number,
     private source: string,
     private viewRef: { current: EditorView | null },
-    private labels: Required<LivePreviewLabels>
+    private labels: Required<LivePreviewLabels>,
+    private tableColumnWidths: Map<string, number[]>
   ) { super(); }
 
   eq(other: EditableTableWidget): boolean {
@@ -541,7 +536,7 @@ export class EditableTableWidget extends WidgetType {
     const startColumnResize = (dataColIdx: number, startX: number): void => {
       acquireEditingLock("drag");
       const baseWidths = (() => {
-        const saved = tableColumnWidths.get(widthKey);
+        const saved = this.tableColumnWidths.get(widthKey);
         if (saved && saved.length === colCount + 1) return saved.slice();
         return measureColumnWidths();
       })();
@@ -563,7 +558,7 @@ export class EditableTableWidget extends WidgetType {
         document.removeEventListener("mouseup", onUp);
         document.body.style.cursor = "";
         document.body.style.userSelect = "";
-        tableColumnWidths.set(widthKey, baseWidths.slice());
+        this.tableColumnWidths.set(widthKey, baseWidths.slice());
         releaseEditingLock("drag");
       };
       document.addEventListener("mousemove", onMove);
@@ -1506,7 +1501,7 @@ export class EditableTableWidget extends WidgetType {
     // Re-apply column widths the user previously set via drag (keyed by
     // header line in `tableColumnWidths`). Done after the rows are
     // mounted so colgroup + the widths take effect on the actual DOM.
-    const savedWidths = tableColumnWidths.get(widthKey);
+    const savedWidths = this.tableColumnWidths.get(widthKey);
     if (savedWidths && savedWidths.length === colCount + 1) {
       applyColumnWidths(savedWidths);
     }
