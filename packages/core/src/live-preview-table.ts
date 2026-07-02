@@ -3,10 +3,10 @@ import type { Table } from "mdast";
 
 import type { LivePreviewLabels } from "./types";
 
-let tableEditingCount = 0;
+const tableEditingCount = new WeakMap<EditorView, number>();
 
-export function isTableEditing(): boolean {
-  return tableEditingCount > 0;
+export function isTableEditing(view: EditorView | null): boolean {
+  return view !== null && (tableEditingCount.get(view) ?? 0) > 0;
 }
 
 // 表格方向键导航的调试日志，仅在显式开启 floatboat:markdown-debug 标记后输出。
@@ -437,13 +437,15 @@ export class EditableTableWidget extends WidgetType {
       if (editingLocks[lock]) return;
       editingLocks[lock] = true;
       self.editing = true;
-      tableEditingCount++;
+      const view = self.viewRef.current;
+      if (view) tableEditingCount.set(view, (tableEditingCount.get(view) ?? 0) + 1);
     }
 
     function releaseEditingLock(lock: keyof typeof editingLocks): void {
       if (!editingLocks[lock]) return;
       editingLocks[lock] = false;
-      tableEditingCount = Math.max(0, tableEditingCount - 1);
+      const view = self.viewRef.current;
+      if (view) tableEditingCount.set(view, Math.max(0, (tableEditingCount.get(view) ?? 1) - 1));
       self.editing = hasEditingLocks();
     }
 
