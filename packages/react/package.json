@@ -16,9 +16,11 @@
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --clean"
   },
-  "dependencies": {
-    "@floatboat/nexus-core": "workspace:*",
+  "peerDependencies": {
     "react": "^19.2.0"
+  },
+  "dependencies": {
+    "@floatboat/nexus-core": "workspace:*"
   },
   "publishConfig": {
     "access": "public",
