@@ -471,7 +471,7 @@ function buildHeadingDecorations(
 }
 
 const LIST_MARKER_RE = /^(\s*)([-*+]|\d+[.)]) /;
-const CHECKBOX_RE = /^\[([ xX])\] /;
+const CHECKBOX_RE = /^\[([ xX])] /;
 
 function buildListDecorations(
   range: { from: number; to: number; node: List },
@@ -711,7 +711,7 @@ function buildHtmlDecorations(
 }
 
 const BLOCKQUOTE_MARKER_RE = /^( {0,3}>[ \t]?)/;
-const ALERT_TAG_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/;
+const ALERT_TAG_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\s*$/;
 
 type AlertType = "NOTE" | "TIP" | "IMPORTANT" | "WARNING" | "CAUTION";
 
@@ -1190,7 +1190,7 @@ function buildDecorations(
       );
     } else if (range.node.type === "footnoteDefinition") {
       const def = range.node as FootnoteDefinition;
-      const defText = range.source.replace(/^\[\^\w+\]:\s*/, "");
+      const defText = range.source.replace(/^\[\^\w+]:\s*/, "");
       const el = document.createElement("div");
       el.style.cssText = "font-size:0.85em;color:var(--nexus-text-muted);border-top:1px solid var(--nexus-border);padding-top:8px;";
       const marker = document.createElement("sup");

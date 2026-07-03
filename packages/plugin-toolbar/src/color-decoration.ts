@@ -53,9 +53,7 @@ interface ColorRange {
 function findColorRanges(doc: string): ColorRange[] {
   const ranges: ColorRange[] = [];
 
-  COLOR_RE.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = COLOR_RE.exec(doc)) !== null) {
+  for (const m of doc.matchAll(COLOR_RE)) {
     const from = m.index;
     const openTag = `<span style="color:${m[1]}">`;
     const closeTag = "</span>";
@@ -69,8 +67,7 @@ function findColorRanges(doc: string): ColorRange[] {
     });
   }
 
-  HIGHLIGHT_RE.lastIndex = 0;
-  while ((m = HIGHLIGHT_RE.exec(doc)) !== null) {
+  for (const m of doc.matchAll(HIGHLIGHT_RE)) {
     const from = m.index;
     const openTag = `<mark style="background:${m[1]}">`;
     const closeTag = "</mark>";
