@@ -297,9 +297,7 @@ export class LinkIndex {
     for (const [source, content] of this.contents) {
       if (source === norm) continue; // skip self
       const wikiRanges = this.forward.get(source) ?? [];
-      re.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(content)) !== null) {
+      for (const m of content.matchAll(re)) {
         const start = m.index;
         const end = start + m[0].length;
         // Skip if the match falls inside an existing wiki link range.

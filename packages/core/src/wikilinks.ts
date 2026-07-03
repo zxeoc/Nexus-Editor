@@ -77,9 +77,7 @@ const WIKILINK_RE = /(?<!\\)\[\[([^\[\]\n|]+?)(?:\|([^\[\]\n]+?))?\]\]/g;
  */
 export function scanWikiLinks(doc: string): WikiLinkMatch[] {
   const out: WikiLinkMatch[] = [];
-  WIKILINK_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = WIKILINK_RE.exec(doc)) !== null) {
+  for (const match of doc.matchAll(WIKILINK_RE)) {
     const from = match.index;
     const source = match[0];
     const to = from + source.length;
