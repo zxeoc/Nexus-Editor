@@ -3,10 +3,10 @@ import type { Table } from "mdast";
 
 import type { LivePreviewLabels } from "./types";
 
-let tableEditingCount = 0;
+const tableEditingCount = new WeakMap<EditorView, number>();
 
-export function isTableEditing(): boolean {
-  return tableEditingCount > 0;
+export function isTableEditing(view: EditorView | null): boolean {
+  return view !== null && (tableEditingCount.get(view) ?? 0) > 0;
 }
 
 // 表格方向键导航的调试日志，仅在显式开启 floatboat:markdown-debug 标记后输出。
@@ -41,13 +41,7 @@ function describeActiveCell(): string {
 
 const SEPARATOR_RE = /^\|?\s*[-:]+\s*(\|\s*[-:]+\s*)*\|?\s*$/;
 
-// Session-scoped store of user-customised column widths. Keyed by the
-// table's header line (e.g. `| 头像 | 用户名 | 主页 |`) so widths survive
-// the widget being rebuilt across edits as long as the header doesn't
-// change. Not persisted across reloads — markdown tables don't have a
-// place to store column widths and we don't want to write sidecar files
-// for this. Values: [rowGripWidth, ...dataColumnWidths].
-const tableColumnWidths = new Map<string, number[]>();
+
 
 const ROW_GRIP_WIDTH = 16;
 const MIN_COLUMN_WIDTH = 48;
@@ -310,7 +304,8 @@ export class EditableTableWidget extends WidgetType {
     private tableFrom: number,
     private source: string,
     private viewRef: { current: EditorView | null },
-    private labels: Required<LivePreviewLabels>
+    private labels: Required<LivePreviewLabels>,
+    private tableColumnWidths: Map<string, number[]>
   ) { super(); }
 
   eq(other: EditableTableWidget): boolean {
@@ -337,7 +332,7 @@ export class EditableTableWidget extends WidgetType {
     v.dispatch({ changes: { from: this.tableFrom, to: this.tableFrom + this.source.length, insert: newSource } });
   }
 
-  private deleteColumn(colIdx: number): void {
+  public deleteColumn(colIdx: number): void {
     const lines = this.source.split("\n");
     const newLines = lines.map((line) => {
       const cells = line.split("|").filter((_, i, a) => i > 0 && i < a.length - 1);
@@ -348,7 +343,7 @@ export class EditableTableWidget extends WidgetType {
     this.dispatch(newLines.join("\n"));
   }
 
-  private deleteRow(rowIdx: number): void {
+  public deleteRow(rowIdx: number): void {
     const lines = this.source.split("\n");
     const dataLines: number[] = [];
     for (let i = 0; i < lines.length; i++) if (!SEPARATOR_RE.test(lines[i])) dataLines.push(i);
@@ -358,13 +353,13 @@ export class EditableTableWidget extends WidgetType {
     this.dispatch(lines.join("\n"));
   }
 
-  private addColumn(): void {
+  public addColumn(): void {
     const lines = this.source.split("\n");
     const nl = lines.map((l) => SEPARATOR_RE.test(l) ? l.replace(/\|?\s*$/, " | --- |") : l.replace(/\|?\s*$/, " |  |"));
     this.dispatch(nl.join("\n"));
   }
 
-  private addRow(): void {
+  public addRow(): void {
     const cc = (this.node.children?.[0] as any)?.children?.length ?? 2;
     const nr = "\n| " + Array(cc).fill("  ").join(" | ") + " |";
     const v = this.viewRef.current;
@@ -442,13 +437,15 @@ export class EditableTableWidget extends WidgetType {
       if (editingLocks[lock]) return;
       editingLocks[lock] = true;
       self.editing = true;
-      tableEditingCount++;
+      const view = self.viewRef.current;
+      if (view) tableEditingCount.set(view, (tableEditingCount.get(view) ?? 0) + 1);
     }
 
     function releaseEditingLock(lock: keyof typeof editingLocks): void {
       if (!editingLocks[lock]) return;
       editingLocks[lock] = false;
-      tableEditingCount = Math.max(0, tableEditingCount - 1);
+      const view = self.viewRef.current;
+      if (view) tableEditingCount.set(view, Math.max(0, (tableEditingCount.get(view) ?? 1) - 1));
       self.editing = hasEditingLocks();
     }
 
@@ -541,7 +538,7 @@ export class EditableTableWidget extends WidgetType {
     const startColumnResize = (dataColIdx: number, startX: number): void => {
       acquireEditingLock("drag");
       const baseWidths = (() => {
-        const saved = tableColumnWidths.get(widthKey);
+        const saved = this.tableColumnWidths.get(widthKey);
         if (saved && saved.length === colCount + 1) return saved.slice();
         return measureColumnWidths();
       })();
@@ -563,7 +560,7 @@ export class EditableTableWidget extends WidgetType {
         document.removeEventListener("mouseup", onUp);
         document.body.style.cursor = "";
         document.body.style.userSelect = "";
-        tableColumnWidths.set(widthKey, baseWidths.slice());
+        this.tableColumnWidths.set(widthKey, baseWidths.slice());
         releaseEditingLock("drag");
       };
       document.addEventListener("mousemove", onMove);
@@ -1506,7 +1503,7 @@ export class EditableTableWidget extends WidgetType {
     // Re-apply column widths the user previously set via drag (keyed by
     // header line in `tableColumnWidths`). Done after the rows are
     // mounted so colgroup + the widths take effect on the actual DOM.
-    const savedWidths = tableColumnWidths.get(widthKey);
+    const savedWidths = this.tableColumnWidths.get(widthKey);
     if (savedWidths && savedWidths.length === colCount + 1) {
       applyColumnWidths(savedWidths);
     }
@@ -1693,11 +1690,11 @@ function showContextMenu(
   }
 
   if (!isHeader) {
-    addItem(labels.deleteRow, () => (widget as any).deleteRow(rowIdx));
+    addItem(labels.deleteRow, () => widget.deleteRow(rowIdx));
   }
-  addItem(labels.deleteColumn, () => (widget as any).deleteColumn(colIdx), colCount <= 1);
-  addItem(labels.insertRowBelow, () => (widget as any).addRow());
-  addItem(labels.insertColumnAfter, () => (widget as any).addColumn());
+  addItem(labels.deleteColumn, () => widget.deleteColumn(colIdx), colCount <= 1);
+  addItem(labels.insertRowBelow, () => widget.addRow());
+  addItem(labels.insertColumnAfter, () => widget.addColumn());
 
   mountTarget.appendChild(menu);
 

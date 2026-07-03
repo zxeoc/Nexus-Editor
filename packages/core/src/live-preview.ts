@@ -214,7 +214,6 @@ function loadMermaid(): Promise<MermaidAPI> {
   return mermaidPromise;
 }
 
-const MERMAID_CACHE = new Map<string, { svg: string; height: number }>();
 let mermaidIdCounter = 0;
 
 class MermaidWidget extends WidgetType {
@@ -222,7 +221,8 @@ class MermaidWidget extends WidgetType {
     private readonly source: string,
     private readonly viewRef: { current: EditorView | null },
     private readonly blockFrom: number,
-    private readonly sourceOffsetInBlock: number
+    private readonly sourceOffsetInBlock: number,
+    private readonly cache: Map<string, { svg: string; height: number }>
   ) { super(); }
 
   eq(other: MermaidWidget): boolean {
@@ -232,7 +232,7 @@ class MermaidWidget extends WidgetType {
   ignoreEvent(): boolean { return true; }
 
   get estimatedHeight(): number {
-    const cached = MERMAID_CACHE.get(this.source);
+    const cached = this.cache.get(this.source);
     return cached ? cached.height : 80;
   }
 
@@ -308,7 +308,7 @@ class MermaidWidget extends WidgetType {
       svg.style.margin = "0 auto";
     };
 
-    const cached = MERMAID_CACHE.get(this.source);
+    const cached = this.cache.get(this.source);
     if (cached) {
       diagramHost.innerHTML = cached.svg;
       normalizeSvg(diagramHost);
@@ -396,7 +396,7 @@ class MermaidWidget extends WidgetType {
         const { svg } = await m.render(id, sourceAtRender);
         cleanupOrphans(id);
         if (!container.isConnected) {
-          MERMAID_CACHE.set(sourceAtRender, { svg, height: 0 });
+          this.cache.set(sourceAtRender, { svg, height: 0 });
           return;
         }
         diagramHost.style.color = "";
@@ -406,7 +406,7 @@ class MermaidWidget extends WidgetType {
         diagramHost.innerHTML = svg;
         normalizeSvg(diagramHost);
         const h = container.offsetHeight || 0;
-        MERMAID_CACHE.set(sourceAtRender, { svg, height: h });
+        this.cache.set(sourceAtRender, { svg, height: h });
         this.viewRef.current?.requestMeasure();
       } catch (err) {
         cleanupOrphans(id);
@@ -859,6 +859,7 @@ function buildCodeBlockDecorations(
   selection: readonly SelectionRange[],
   decos: Range<Decoration>[],
   viewRef: { current: EditorView | null },
+  mermaidCache: Map<string, { svg: string; height: number }>,
   codeTokens?: readonly import("./types").CodeHighlightToken[]
 ): void {
   const source = range.source;
@@ -873,7 +874,7 @@ function buildCodeBlockDecorations(
   if (range.node.lang === "mermaid" && !cursorOnCode && firstNewline >= 0) {
     decos.push(
       Decoration.replace({
-        widget: new MermaidWidget(range.node.value ?? "", viewRef, range.from, firstNewline + 1),
+        widget: new MermaidWidget(range.node.value ?? "", viewRef, range.from, firstNewline + 1, mermaidCache),
         block: true,
       }).range(range.from, range.to)
     );
@@ -1041,7 +1042,9 @@ function buildDecorations(
   selection: readonly SelectionRange[],
   config: NormalizedLivePreviewConfig,
   viewRef: { current: EditorView | null },
-  ctx: BuildContext
+  ctx: BuildContext,
+  mermaidCache: Map<string, { svg: string; height: number }>,
+  tableColumnWidths: Map<string, number[]>
 ): { decos: DecorationSet; ast: Root; codeTokens: CodeHighlightToken[] } {
   if (!config.enabled) return { decos: Decoration.none, ast: ctx.ast ?? createEmptyAst(), codeTokens: [] };
 
@@ -1079,7 +1082,7 @@ function buildDecorations(
       decos.push(
         Decoration.replace({
           widget: new EditableTableWidget(
-            range.node as Table, range.from, range.source, viewRef, config.labels
+            range.node as Table, range.from, range.source, viewRef, config.labels, tableColumnWidths
           ),
           block: true
         }).range(range.from, range.to)
@@ -1108,7 +1111,7 @@ function buildDecorations(
         parentSpans.push([range.from, alertInfo.alertHeadEnd]);
       }
     } else if (range.node.type === "code" && !config.renderers.code) {
-      buildCodeBlockDecorations(range as { from: number; to: number; node: Code; source: string }, selection, decos, viewRef, codeTokens);
+      buildCodeBlockDecorations(range as { from: number; to: number; node: Code; source: string }, selection, decos, viewRef, mermaidCache, codeTokens);
     } else if (range.node.type === "image") {
       // Cursor-aware + preview-alongside:
       //   * cursor OUT  → replace widget (source hidden).
@@ -1311,6 +1314,10 @@ export function createLivePreviewExtension(
 
   const viewRef: { current: EditorView | null } = { current: null };
 
+  // Per-instance caches: Mermaid SVGs, table column widths.
+  const mermaidCache = new Map<string, { svg: string; height: number }>();
+  const tableColumnWidths = new Map<string, number[]>();
+
   // Cache the most recent (doc, ast, codeTokens) tuple keyed by doc string.
   // Cursor-only updates pass this through as ctx so we skip the Lezer→mdast
   // walk and the hljs run when the source hasn't changed. Edits replace the
@@ -1329,7 +1336,7 @@ export function createLivePreviewExtension(
       const out = buildDecorations(state, selection, normalized, viewRef, {
         ...ctx,
         compositionActive,
-      });
+      }, mermaidCache, tableColumnWidths);
       lastBuilt = { doc: docStr, ast: out.ast, codeTokens: out.codeTokens };
       return out.decos;
     } catch (err) {
@@ -1348,7 +1355,7 @@ export function createLivePreviewExtension(
       return build(state, state.selection.ranges, false);
     },
     update(decos: DecorationSet, tr: Transaction) {
-      if (isTableEditing()) {
+      if (isTableEditing(viewRef.current)) {
         return tr.docChanged ? decos.map(tr.changes) : decos;
       }
       if (tr.effects.some((effect) => effect.is(rebuildForCompositionStart))) {
