@@ -1,5 +1,5 @@
 export class EventEmitter<EventMap extends { [K in keyof EventMap]: (...args: any[]) => void }> {
-  private listeners = new Map<keyof EventMap, Set<Function>>();
+  private listeners = new Map<keyof EventMap, Set<(...args: any[]) => void>>();
 
   on<K extends keyof EventMap>(event: K, handler: EventMap[K]): void {
     let set = this.listeners.get(event);
@@ -18,7 +18,7 @@ export class EventEmitter<EventMap extends { [K in keyof EventMap]: (...args: an
     const set = this.listeners.get(event);
     if (set) {
       for (const handler of set) {
-        (handler as (...a: any[]) => void)(...args);
+        handler(...args);
       }
     }
   }
