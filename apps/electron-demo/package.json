@@ -1,7 +1,7 @@
 {
   "name": "@floatboat/nexus-electron-demo",
   "productName": "Nexus Editor",
-  "version": "0.0.11",
+  "version": "0.0.13",
   "private": true,
   "description": "Nexus Editor — Obsidian-style markdown editor",
   "author": "Nexus Editor",
