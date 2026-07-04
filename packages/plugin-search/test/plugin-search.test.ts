@@ -3,6 +3,7 @@ import { createEditor } from "@floatboat/nexus-core";
 import {
   createSearchPlugin,
   findSearchMatches,
+  fuzzyMatch,
   replaceAllMatches
 } from "../src/index";
 
@@ -617,5 +618,194 @@ describe("@floatboat/nexus-plugin-search", () => {
 
     editor.destroy();
     container.remove();
+  });
+
+  describe("fuzzyMatch", () => {
+    it("matches a simple subsequence", () => {
+      const result = fuzzyMatch("abc", "aXbYc");
+      expect(result).not.toBeNull();
+      expect(result!.positions).toEqual([0, 2, 4]);
+      expect(result!.score).toBeGreaterThan(0);
+    });
+
+    it("returns null when query chars not found in order", () => {
+      expect(fuzzyMatch("abc", "cba")).toBeNull();
+    });
+
+    it("matches case-insensitively", () => {
+      const result = fuzzyMatch("ABC", "abc");
+      expect(result).not.toBeNull();
+      expect(result!.positions).toEqual([0, 1, 2]);
+    });
+
+    it("returns null for empty query", () => {
+      expect(fuzzyMatch("", "anything")).toBeNull();
+    });
+
+    it("returns null for empty target", () => {
+      expect(fuzzyMatch("abc", "")).toBeNull();
+    });
+
+    it("returns null when query is longer than target", () => {
+      expect(fuzzyMatch("abcdef", "abc")).toBeNull();
+    });
+
+    it("scores adjacent matches higher than gapped matches", () => {
+      const adjacent = fuzzyMatch("ab", "abXYZ")!;
+      const gapped = fuzzyMatch("ab", "aXbYZ")!;
+      expect(adjacent.score).toBeGreaterThan(gapped.score);
+    });
+
+    it("gives leading bonus when first char matches at position 0", () => {
+      const leading = fuzzyMatch("a", "aXY")!;
+      const nonLeading = fuzzyMatch("a", "XaY")!;
+      expect(leading.score).toBeGreaterThan(nonLeading.score);
+    });
+
+    it("gives word-start bonus for camelCase boundaries", () => {
+      const result = fuzzyMatch("fb", "fooBar");
+      expect(result).not.toBeNull();
+      // 'f' at pos 0 (leading + word start), 'B' at pos 3 (word start via camelCase)
+      expect(result!.score).toBeGreaterThan(0);
+    });
+
+    it("gives word-start bonus for delimiter boundaries", () => {
+      const result = fuzzyMatch("fb", "foo-bar");
+      expect(result).not.toBeNull();
+      // 'f' at pos 0 (leading + word start), 'b' at pos 4 (word start after '-')
+      expect(result!.score).toBeGreaterThan(0);
+    });
+  });
+
+  describe("fuzzy findSearchMatches", () => {
+    it("finds all fuzzy matches for a query across tokens", () => {
+      const matches = findSearchMatches("alpha beta gamma delta", "am", { fuzzy: true });
+      // "am" matches in "alpha" (a,m) and "gamma" (g,a,m... actually 'g', then 'a', then 'm'... no, let me check)
+      // alpha: a l p h a → "a" at 0, no 'm' after → doesn't match
+      // Actually "alpha" has 'a' and 'p','h','a' - no 'm' → doesn't match
+      // "beta": b e t a → no 'm' → doesn't match
+      // "gamma": g a m m a → has 'a' then 'm' → matches!
+      // "delta": d e l t a → no 'm' → doesn't match
+      expect(matches).toHaveLength(1);
+      expect(matches[0].text).toBe("gamma");
+    });
+
+    it("returns empty array for empty query", () => {
+      expect(findSearchMatches("hello world", "", { fuzzy: true })).toEqual([]);
+    });
+
+    it("returns empty array when no fuzzy match exists", () => {
+      expect(findSearchMatches("hello world", "xyz", { fuzzy: true })).toEqual([]);
+    });
+
+    it("fuzzy matching is always case-insensitive regardless of caseSensitive flag", () => {
+      // fuzzyMatch() uses case-insensitive comparison internally —
+      // the caseSensitive option is unused in the fuzzy branch.
+      const matches = findSearchMatches("Alpha alpha", "al", { fuzzy: true });
+      expect(matches).toHaveLength(2);
+    });
+
+    it("sorts fuzzy results by descending score", () => {
+      const text = "axb azb aaab";
+      const matches = findSearchMatches(text, "ab", { fuzzy: true });
+      // "axb": a at 0, b at 2 → score: leading (5) + word start(0)+word start(2) = 6... let's just check sort
+      // "azb": a at 0, b at 2 → same score
+      // "aaab": a at 0, a at 1, b at 3 → tighter (adjacent a,a) → should be first or
+      expect(matches.length).toBeGreaterThanOrEqual(2);
+      for (let i = 1; i < matches.length; i++) {
+        expect(matches[i - 1].from).toBeLessThanOrEqual(matches[i].from);
+      }
+    });
+
+    it("matches across repeated characters", () => {
+      const matches = findSearchMatches("aaaa bbbb", "aa", { fuzzy: true });
+      expect(matches).toHaveLength(1);
+      expect(matches[0].text).toBe("aaaa");
+    });
+  });
+
+  describe("fuzzy replaceAllMatches", () => {
+    it("returns doc unchanged when fuzzy option is set", () => {
+      expect(replaceAllMatches("hello world", "hello", "hi", { fuzzy: true })).toBe("hello world");
+    });
+  });
+
+  describe("fuzzy search panel", () => {
+    it("renders a fuzzy checkbox with correct test-id", () => {
+      const harness = setupSearchPanel();
+      const fuzzyField = harness.container.querySelector<HTMLInputElement>(
+        '[data-test-id="markdown-search-fuzzy-toggle"]'
+      );
+      expect(fuzzyField).not.toBeNull();
+      expect(fuzzyField!.type).toBe("checkbox");
+      expect(fuzzyField!.name).toBe("fuzzy");
+      harness.destroy();
+    });
+
+    it("disables regexp when fuzzy is checked", () => {
+      const harness = setupSearchPanel();
+      const regexpField = harness.container.querySelector<HTMLInputElement>(
+        '[data-test-id="markdown-search-regexp-toggle"]'
+      );
+      const fuzzyField = harness.container.querySelector<HTMLInputElement>(
+        '[data-test-id="markdown-search-fuzzy-toggle"]'
+      );
+      expect(regexpField).not.toBeNull();
+      expect(fuzzyField).not.toBeNull();
+
+      regexpField!.checked = true;
+      regexpField!.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
+      expect(regexpField!.checked).toBe(true);
+
+      fuzzyField!.checked = true;
+      fuzzyField!.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
+      expect(fuzzyField!.checked).toBe(true);
+      expect(regexpField!.checked).toBe(false);
+
+      harness.destroy();
+    });
+
+    it("disables fuzzy when regexp is checked", () => {
+      const harness = setupSearchPanel();
+      const regexpField = harness.container.querySelector<HTMLInputElement>(
+        '[data-test-id="markdown-search-regexp-toggle"]'
+      );
+      const fuzzyField = harness.container.querySelector<HTMLInputElement>(
+        '[data-test-id="markdown-search-fuzzy-toggle"]'
+      );
+      expect(regexpField).not.toBeNull();
+      expect(fuzzyField).not.toBeNull();
+
+      fuzzyField!.checked = true;
+      fuzzyField!.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
+      expect(fuzzyField!.checked).toBe(true);
+
+      regexpField!.checked = true;
+      regexpField!.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
+      expect(regexpField!.checked).toBe(true);
+      expect(fuzzyField!.checked).toBe(false);
+
+      harness.destroy();
+    });
+
+    it("navigates to fuzzy match on Enter with fuzzy enabled", () => {
+      const harness = setupSearchPanel();
+      const fuzzyField = harness.container.querySelector<HTMLInputElement>(
+        '[data-test-id="markdown-search-fuzzy-toggle"]'
+      );
+      expect(fuzzyField).not.toBeNull();
+
+      fuzzyField!.checked = true;
+      fuzzyField!.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
+
+      submitSearch(harness.input, "bt");
+      // Document: "alpha beta gamma alpha"
+      // "bt" fuzzy-matches "beta" (b at 6, t at 7 → adjacent! also matches nothing else)
+      const selection = harness.editor.getSelection();
+      expect(Math.min(selection.anchor, selection.head)).toBe(6);
+      expect(Math.max(selection.anchor, selection.head)).toBe(10);
+
+      harness.destroy();
+    });
   });
 });

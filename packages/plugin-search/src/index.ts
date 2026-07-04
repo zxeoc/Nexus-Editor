@@ -16,6 +16,9 @@ import {
 import { keymap, runScopeHandlers, type EditorView, type Panel, type ViewUpdate } from "@codemirror/view";
 
 import type { NexusPlugin } from "@floatboat/nexus-core";
+import { fuzzyMatch, type FuzzyMatchResult } from "./fuzzy";
+export type { FuzzyMatchResult };
+export { fuzzyMatch };
 
 export interface SearchMatch {
   from: number;
@@ -27,6 +30,7 @@ export interface SearchOptions {
   caseSensitive?: boolean;
   wholeWord?: boolean;
   regexp?: boolean;
+  fuzzy?: boolean;
 }
 
 export interface SearchHistoryStorage {
@@ -72,6 +76,7 @@ export interface SearchPluginLabels {
   matchCase: string;
   regexp: string;
   byWord: string;
+  fuzzy: string;
   replaceNext: string;
   replaceAll: string;
   close: string;
@@ -88,6 +93,7 @@ const DEFAULT_LABELS: SearchPluginLabels = {
   matchCase: "Match case",
   regexp: "Regexp",
   byWord: "By word",
+  fuzzy: "Fuzzy",
   replaceNext: "Replace",
   replaceAll: "Replace all",
   close: "Close"
@@ -250,6 +256,20 @@ function buildSearchPattern(query: string, options: SearchOptions = {}): RegExp 
   }
 }
 
+/**
+ * Split `doc` into tokens (non-whitespace runs) with their absolute offsets.
+ * Used by the fuzzy matcher to find per-token fuzzy hits.
+ */
+function tokenize(doc: string): Array<{ text: string; from: number; to: number }> {
+  const tokens: Array<{ text: string; from: number; to: number }> = [];
+  const re = /\S+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(doc)) !== null) {
+    tokens.push({ text: m[0], from: m.index, to: m.index + m[0].length });
+  }
+  return tokens;
+}
+
 export function findSearchMatches(
   doc: string,
   query: string,
@@ -259,6 +279,30 @@ export function findSearchMatches(
     return [];
   }
 
+  // --- Fuzzy mode --------------------------------------------------------
+  if (options.fuzzy) {
+    const results: Array<SearchMatch & { score: number }> = [];
+    const tokens = tokenize(doc);
+
+    for (const token of tokens) {
+      const fm = fuzzyMatch(query, token.text);
+      if (fm) {
+        results.push({
+          from: token.from,
+          to: token.to,
+          text: token.text,
+          score: fm.score
+        });
+      }
+    }
+
+    // Sort by score descending (best match first)
+    results.sort((a, b) => b.score - a.score);
+
+    return results;
+  }
+
+  // --- Exact / regex mode -------------------------------------------------
   const pattern = buildSearchPattern(query, options);
   if (!pattern) {
     return [];
@@ -286,6 +330,11 @@ export function replaceAllMatches(
   options: SearchOptions = {}
 ): string {
   if (!query) {
+    return doc;
+  }
+
+  // Fuzzy mode does not support replace-all — the semantic is unclear.
+  if (options.fuzzy) {
     return doc;
   }
 
@@ -321,6 +370,7 @@ function resolveLabels(view: EditorView, labels: Partial<SearchPluginLabels> | u
     matchCase: resolveLabel(view, labels, "matchCase", DEFAULT_LABELS.matchCase),
     regexp: resolveLabel(view, labels, "regexp", DEFAULT_LABELS.regexp),
     byWord: resolveLabel(view, labels, "byWord", DEFAULT_LABELS.byWord),
+    fuzzy: resolveLabel(view, labels, "fuzzy", DEFAULT_LABELS.fuzzy),
     replaceNext: resolveLabel(view, labels, "replaceNext", DEFAULT_LABELS.replaceNext),
     replaceAll: resolveLabel(view, labels, "replaceAll", DEFAULT_LABELS.replaceAll),
     close: resolveLabel(view, labels, "close", DEFAULT_LABELS.close)
@@ -500,11 +550,16 @@ class NexusSearchPanel implements Panel {
   private readonly caseField: HTMLInputElement;
   private readonly regexpField: HTMLInputElement;
   private readonly wholeWordField: HTMLInputElement;
+  private readonly fuzzyField: HTMLInputElement;
   private readonly labels: SearchPluginLabels;
   private readonly history: SearchHistoryController;
   private readonly replaceRow?: HTMLDivElement;
   private readonly replaceToggle?: IconButtonElements;
   private replaceExpanded = false;
+  /** Cached fuzzy match results. Rebuilt on every commit() when fuzzy is on. */
+  private fuzzyMatches: SearchMatch[] = [];
+  /** Index into fuzzyMatches for next/previous navigation. */
+  private fuzzyCursor = -1;
 
   constructor(
     private readonly view: EditorView,
@@ -534,6 +589,17 @@ class NexusSearchPanel implements Panel {
     this.caseField = this.createCheckbox("markdown-search-case-toggle", "case", this.query.caseSensitive);
     this.regexpField = this.createCheckbox("markdown-search-regexp-toggle", "re", this.query.regexp);
     this.wholeWordField = this.createCheckbox("markdown-search-word-toggle", "word", this.query.wholeWord);
+    this.fuzzyField = this.createCheckbox("markdown-search-fuzzy-toggle", "fuzzy", false);
+
+    // Fuzzy & regexp are mutually exclusive.
+    this.fuzzyField.addEventListener("change", () => {
+      if (this.fuzzyField.checked) this.regexpField.checked = false;
+      this.commit();
+    });
+    this.regexpField.addEventListener("change", () => {
+      if (this.regexpField.checked) this.fuzzyField.checked = false;
+      this.commit();
+    });
 
     this.dom = document.createElement("div");
     this.dom.className = "cm-search nexus-search-panel";
@@ -555,10 +621,10 @@ class NexusSearchPanel implements Panel {
     navigationGroup.className = "nexus-search-button-group";
     navigationGroup.append(
       createIconButton("markdown-search-prev", "prev", resolvedLabels.previous, "previous", () =>
-        this.submitSearch(() => findPrevious(view))
+        this.submitSearch(() => this.fuzzyNavigate(-1))
       ),
       createIconButton("markdown-search-next", "next", resolvedLabels.next, "next", () =>
-        this.submitSearch(() => findNext(view))
+        this.submitSearch(() => this.fuzzyNavigate(1))
       ),
       createIconButton("markdown-search-all", "select", resolvedLabels.all, "all", () =>
         this.submitSearch(() => selectMatches(view))
@@ -570,6 +636,7 @@ class NexusSearchPanel implements Panel {
       createLabel(this.caseField, resolvedLabels.matchCase),
       createLabel(this.regexpField, resolvedLabels.regexp),
       createLabel(this.wholeWordField, resolvedLabels.byWord),
+      createLabel(this.fuzzyField, resolvedLabels.fuzzy),
       navigationGroup
     ];
     if (this.replaceToggle) {
@@ -667,7 +734,7 @@ class NexusSearchPanel implements Panel {
     const query = new SearchQuery({
       search: this.searchField.value,
       caseSensitive: this.caseField.checked,
-      regexp: this.regexpField.checked,
+      regexp: this.regexpField.checked && !this.fuzzyField.checked,
       wholeWord: this.wholeWordField.checked,
       replace: this.replaceField.value
     });
@@ -676,6 +743,36 @@ class NexusSearchPanel implements Panel {
       this.query = query;
       this.view.dispatch({ effects: setSearchQuery.of(query) });
     }
+
+    // Rebuild fuzzy match cache when fuzzy mode is active.
+    if (this.fuzzyField.checked) {
+      const doc = this.view.state.doc.toString();
+      this.fuzzyMatches = findSearchMatches(doc, this.searchField.value, {
+        fuzzy: true,
+        caseSensitive: this.caseField.checked
+      });
+    } else {
+      this.fuzzyMatches = [];
+    }
+    this.fuzzyCursor = -1;
+  }
+
+  private fuzzyNavigate(direction: 1 | -1): void {
+    if (!this.fuzzyField.checked || this.fuzzyMatches.length === 0) {
+      // Fall back to CM6 search navigation (commit + history done by caller).
+      if (direction === 1) findNext(this.view);
+      else findPrevious(this.view);
+      return;
+    }
+
+    const len = this.fuzzyMatches.length;
+    this.fuzzyCursor = ((this.fuzzyCursor + direction) % len + len) % len;
+    const match = this.fuzzyMatches[this.fuzzyCursor];
+
+    this.view.dispatch({
+      selection: { anchor: match.from, head: match.to },
+      scrollIntoView: true
+    });
   }
 
   private submitSearch(runSearchCommand: () => void): void {
@@ -711,7 +808,8 @@ class NexusSearchPanel implements Panel {
 
     if (event.key === "Enter" && event.target === this.searchField) {
       event.preventDefault();
-      this.submitSearch(() => (event.shiftKey ? findPrevious : findNext)(this.view));
+      const dir = event.shiftKey ? -1 : 1;
+      this.submitSearch(() => this.fuzzyNavigate(dir));
       return;
     }
 
